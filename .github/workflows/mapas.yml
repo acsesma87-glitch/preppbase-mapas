@@ -226,12 +226,21 @@ jobs:
         run: |
           ETIQUETA="mapas-$(date -u +%Y-%m-%d)-${{ github.run_number }}"
           python3 scripts/indice.py salida "$ETIQUETA"
+          # Relieve (62.1.6): está en su propia versión; se enlaza en el índice.
+          RELIEVE=$(gh release list --limit 100 --json tagName,createdAt \
+            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+          if [ -n "$RELIEVE" ]; then
+            mkdir -p relieve
+            gh release download "$RELIEVE" --pattern relieve.json -D relieve
+            python3 scripts/anadir_relieve.py indice salida/indice.json relieve/relieve.json
+          fi
           cat salida/indice.json
           gh release create "$ETIQUETA" salida/* --latest \
             --title "Mapas $(date -u +%d/%m/%Y)" \
             --notes "Paquetes de mapas sin conexión de PreppBase. Datos © colaboradores de OpenStreetMap (ODbL)."
       - name: Borrar versiones antiguas (se conservan las 2 últimas)
+        # Solo las de mapas: el relieve tiene sus propias versiones.
         run: |
           gh release list --limit 100 --json tagName,createdAt \
-            -q 'sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
+            -q '[.[] | select(.tagName | startswith("mapas-"))] | sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
           while read -r t; do gh release delete "$t" --yes --cleanup-tag; done

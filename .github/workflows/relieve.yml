@@ -1,0 +1,118 @@
+# Relieve para la aplicación (62.1.6): curvas de nivel cada 20 m y alturas
+# del terreno para el sombreado, una descarga aparte por zona. Datos:
+# Copernicus DEM GLO-30. Se lanza a mano: el relieve no cambia cada mes.
+name: Relieve
+
+on:
+  workflow_dispatch:
+    inputs:
+      zonas:
+        description: "Zonas separadas por comas (vacío = todas)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  preparar:
+    runs-on: ubuntu-latest
+    outputs:
+      zonas: ${{ steps.zonas.outputs.zonas }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: zonas
+        name: Lista de zonas
+        shell: python3 {0}
+        run: |
+          import json, os
+          todas = [z["id"] for z in json.load(open("zonas.json"))]
+          pedidas = [z.strip() for z in os.environ["PEDIDAS"].split(",") if z.strip()]
+          desconocidas = [z for z in pedidas if z not in todas]
+          if desconocidas:
+              raise SystemExit(f"Zonas desconocidas: {desconocidas}")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print("zonas=" + json.dumps(pedidas or todas), file=f)
+        env:
+          PEDIDAS: ${{ inputs.zonas }}
+
+  zona:
+    needs: preparar
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        zona: ${{ fromJson(needs.preparar.outputs.zonas) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas (GDAL, tippecanoe y Python)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gdal-bin build-essential libsqlite3-dev zlib1g-dev
+          git clone -q --depth 1 --branch 2.82.0 https://github.com/felt/tippecanoe.git /tmp/tippecanoe
+          make -C /tmp/tippecanoe -j"$(nproc)" > /dev/null
+          sudo make -C /tmp/tippecanoe install > /dev/null
+          pip install -q rasterio mercantile pmtiles pillow shapely numpy
+      - name: Contorno de la zona (Geofabrik)
+        run: |
+          RUTA=$(python3 -c "import json; print(next(z.get('geofabrik', 'europe/spain/' + z['id']) for z in json.load(open('zonas.json')) if z['id'] == '${{ matrix.zona }}'))")
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o zona.poly \
+            "https://download.geofabrik.de/$RUTA.poly"
+          python3 scripts/poly_geojson.py zona.poly zona.geojson
+      - name: Curvas de nivel y alturas
+        run: scripts/relieve_zona.sh ${{ matrix.zona }} zona.geojson salida
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relieve-${{ matrix.zona }}
+          path: salida/
+          retention-days: 3
+          compression-level: 0
+
+  publicar:
+    needs: zona
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: salida
+          merge-multiple: true
+      - name: Zonas que han fallado se mantienen del relieve anterior
+        run: |
+          ANTERIOR=$(gh release list --limit 100 --json tagName,createdAt \
+            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+          if [ -n "$ANTERIOR" ]; then
+            for z in $(python3 -c "import json; print(' '.join(z['id'] for z in json.load(open('zonas.json'))))"); do
+              if [ ! -f "salida/$z-curvas.pmtiles" ] || [ ! -f "salida/$z-sombreado.pmtiles" ]; then
+                echo "Sin relieve nuevo de $z: se conserva el anterior"
+                rm -f "salida/$z-curvas.pmtiles" "salida/$z-sombreado.pmtiles"
+                gh release download "$ANTERIOR" --pattern "$z-curvas.pmtiles" \
+                  --pattern "$z-sombreado.pmtiles" -D salida || true
+              fi
+            done
+          fi
+      - name: Publicar en su propia versión (no la «última»)
+        run: |
+          ETIQUETA="relieve-$(date -u +%Y-%m-%d)-${{ github.run_number }}"
+          python3 scripts/anadir_relieve.py lista salida "$ETIQUETA"
+          cat salida/relieve.json
+          gh release create "$ETIQUETA" salida/* --latest=false \
+            --title "Relieve $(date -u +%d/%m/%Y)" \
+            --notes "Relieve para PreppBase: curvas de nivel y alturas del terreno. Contiene datos de Copernicus DEM GLO-30 © DLR e.V. 2010-2014 y © Airbus Defence and Space GmbH 2014-2018, proporcionados por COPERNICUS (Unión Europea y ESA)."
+      - name: Añadir el relieve al índice de la última versión de mapas
+        run: |
+          MAPAS=$(gh release view --json tagName -q .tagName)
+          mkdir indice
+          gh release download "$MAPAS" --pattern indice.json -D indice
+          python3 scripts/anadir_relieve.py indice indice/indice.json salida/relieve.json
+          gh release upload "$MAPAS" indice/indice.json --clobber
+      - name: Borrar relieves antiguos (se conservan los 2 últimos)
+        run: |
+          gh release list --limit 100 --json tagName,createdAt \
+            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
+          while read -r t; do gh release delete "$t" --yes --cleanup-tag; done
