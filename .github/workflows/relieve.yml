@@ -87,8 +87,8 @@ jobs:
           merge-multiple: true
       - name: Zonas que han fallado se mantienen del relieve anterior
         run: |
-          ANTERIOR=$(gh release list --limit 100 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+          ANTERIOR=$(gh release list --limit 100 --json tagName,publishedAt \
+            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.publishedAt) | reverse | .[0].tagName // ""')
           if [ -n "$ANTERIOR" ]; then
             for z in $(python3 -c "import json; print(' '.join(z['id'] for z in json.load(open('zonas.json'))))"); do
               if [ ! -f "salida/$z-curvas.pmtiles" ] || [ ! -f "salida/$z-sombreado.pmtiles" ]; then
@@ -116,6 +116,6 @@ jobs:
           gh release upload "$MAPAS" indice/indice.json --clobber
       - name: Borrar relieves antiguos (se conservan los 2 últimos)
         run: |
-          gh release list --limit 100 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.createdAt) | reverse | .[2:] | .[].tagName' |
+          gh release list --limit 100 --json tagName,publishedAt \
+            -q '[.[] | select(.tagName | startswith("relieve-"))] | sort_by(.publishedAt) | reverse | .[2:] | .[].tagName' |
           while read -r t; do gh release delete "$t" --yes --cleanup-tag; done
