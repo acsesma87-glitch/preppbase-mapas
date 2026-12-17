@@ -51,7 +51,10 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q gdal-bin build-essential libsqlite3-dev zlib1g-dev
-          git clone -q --depth 1 --branch 2.82.0 https://github.com/felt/tippecanoe.git /tmp/tippecanoe
+          # tippecanoe 2.82.0, la versión probada.
+          git init -q /tmp/tippecanoe
+          git -C /tmp/tippecanoe fetch -q --depth 1 https://github.com/felt/tippecanoe.git a888304b19cf1ed144341a8218a9421f47248d4e
+          git -C /tmp/tippecanoe checkout -q FETCH_HEAD
           make -C /tmp/tippecanoe -j"$(nproc)" > /dev/null
           sudo make -C /tmp/tippecanoe install > /dev/null
           pip install -q rasterio mercantile pmtiles pillow shapely numpy
